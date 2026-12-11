@@ -13,18 +13,21 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.entity.item.FallingBlockEntity;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.FallingBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.AABB;
 import java.util.*;
 
 public class GameManager {
     private enum Phase { IDLE, WAITING_SCAN, SCAN_AND_REMOVE, WAITING_RESTORE, RESTORING }
 
     private static final int SILENT_CLIENT_FLAGS = Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE | Block.UPDATE_SUPPRESS_DROPS;
-    private static final int RADIUS = 15; // 31x31 вокруг каждого игрока
-    private static final int HEIGHT_ABOVE = 20; // Начинает на 20 блоков выше игрока и до самого дна мира
-    private static final int LAYERS_PER_TICK = 8; // Как было раньше (с кэшем работает без лагов)
+    private static final int RADIUS = 15;
+    private static final int HEIGHT_ABOVE = 20;
+    private static final int LAYERS_PER_TICK = 8;
 
     private static boolean gameRunning = false;
     private static long intervalTicks = 1200;
@@ -46,8 +49,7 @@ public class GameManager {
 
         void buildLayerQueue(int startY) {
             layerQueue.clear();
-            int minY = level.getMinY();
-            int maxY = Math.min(level.getMaxY(), startY + HEIGHT_ABOVE);
+            int minY = level.getMinY(), maxY = Math.min(level.getMaxY(), startY + HEIGHT_ABOVE);
             int clampedY = Math.max(minY, Math.min(maxY, startY));
             layerQueue.add(clampedY);
             for (int offset = 1; clampedY - offset >= minY || clampedY + offset <= maxY; offset++) {
@@ -97,6 +99,22 @@ public class GameManager {
         }
     }
 
+    private static void freezeFallingBlocks() {
+        for (DimensionZone z : activeZones) {
+            for (BlockPos c : z.centers) {
+                AABB box = new AABB(c.getX() - RADIUS - 2, z.level.getMinY(), c.getZ() - RADIUS - 2, c.getX() + RADIUS + 2, z.level.getMaxY(), c.getZ() + RADIUS + 2);
+                for (FallingBlockEntity entity : z.level.getEntitiesOfClass(FallingBlockEntity.class, box)) {
+                    BlockPos snapPos = entity.blockPosition();
+                    BlockState state = entity.getBlockState();
+                    entity.discard();
+                    if (z.level.getBlockState(snapPos).isAir() && state.getBlock() instanceof FallingBlock) {
+                        z.level.setBlock(snapPos, state, SILENT_CLIENT_FLAGS);
+                    }
+                }
+            }
+        }
+    }
+
     private static boolean hasAliveParticipants(MinecraftServer server) {
         for (ServerPlayer p : server.getPlayerList().getPlayers()) {
             if (p.isAlive() && !p.isSpectator()) return true;
@@ -117,6 +135,10 @@ public class GameManager {
             tickCounter = 0;
             server.getPlayerList().broadcastSystemMessage(Component.literal("§e[Игра] Все погибли — блоки восстановлены!"), false);
             return;
+        }
+
+        if (currentPhase == Phase.SCAN_AND_REMOVE || currentPhase == Phase.WAITING_RESTORE || currentPhase == Phase.RESTORING) {
+            freezeFallingBlocks();
         }
 
         switch (currentPhase) {
@@ -197,18 +219,43 @@ public class GameManager {
 
     private static void processScanAndRemoveLayer() {
         Map<String, String> translations = TranslationLoader.getAll();
-        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
-        boolean anyLeft = false;
-
-        for (DimensionZone z : activeZones) {
-            for (int step = 0; step < LAYERS_PER_TICK && !z.layerQueue.isEmpty(); step++) {
-                int y = z.layerQueue.poll();
-                Map<BlockPos, BlockState> layerMap = z.savedLayers.computeIfAbsent(y, k -> new HashMap<>());
-                for (BlockPos c : z.centers) {
-                    for (int x = c.getX() - RADIUS; x <= c.getX() + RADIUS; x++) {
-                        for (int zz = c.getZ() - RADIUS; zz <= c.getZ() + RADIUS; zz++) {
-                            pos.set(x, y, zz);
-                            BlockState state = z.level.getBlockState(pos);
-                            if (state.isAir() || isBlockMatching(state.getBlock(), translations)) continue;
-                            BlockPos imm = pos.immutable();
-                            layerMap.putIfAbsent(imm, state);
+BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+boolean anyLeft = false;
+for (DimensionZone z : activeZones) {
+for (int step = 0; step < LAYERS_PER_TICK && !z.layerQueue.isEmpty(); step++) {
+int y = z.layerQueue.poll();
+Map<BlockPos, BlockState> layerMap = z.savedLayers.computeIfAbsent(y, k -> new HashMap<>());
+for (BlockPos c : z.centers) {
+for (int x = c.getX() - RADIUS; x <= c.getX() + RADIUS; x++) {
+for (int zz = c.getZ() - RADIUS; zz <= c.getZ() + RADIUS; zz++) {
+pos.set(x, y, zz);
+BlockState state = z.level.getBlockState(pos);
+if (state.isAir() || isBlockMatching(state.getBlock(), translations)) continue;
+BlockPos imm = pos.immutable();
+layerMap.putIfAbsent(imm, state);
+z.level.setBlock(imm, Blocks.AIR.defaultBlockState(), SILENT_CLIENT_FLAGS);
+}
+}
+}
+}
+if (!z.layerQueue.isEmpty()) anyLeft = true;
+}
+if (!anyLeft) { currentPhase = Phase.WAITING_RESTORE; phaseTimer = 200; }
+}
+private static void processRestoreLayer() {
+boolean anyLeft = false;
+for (DimensionZone z : activeZones) {
+for (int step = 0; step < LAYERS_PER_TICK && !z.layerQueue.isEmpty(); step++) {
+int y = z.layerQueue.poll();
+Map<BlockPos, BlockState> layerMap = z.savedLayers.get(y);
+if (layerMap != null) {
+for (Map.Entry<BlockPos, BlockState> e : layerMap.entrySet()) {
+z.level.setBlock(e.getKey(), e.getValue(), SILENT_CLIENT_FLAGS);
+}
+}
+}
+if (!z.layerQueue.isEmpty()) anyLeft = true;
+}
+if (!anyLeft) { restoreAllImmediately(); activeZones.clear(); currentPhase = Phase.IDLE; tickCounter = 0; }
+}
+}
