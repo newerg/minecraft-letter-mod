@@ -1,87 +1,81 @@
 package com.example.blocklettergame;
 
-import net.minecraft.core.BlockPos;
 import net.minecraft.locale.Language;
-import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.item.BlockItem;
-import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.block.state.BlockState;
-
 import java.util.*;
 
 public class LetterSelector {
     private static final Random RANDOM = new Random();
 
-    private static String getRussianName(String key, Map<String, String> translations) {
-        String name = translations.get(key);
-        if (name != null && !name.isEmpty()) return name;
-        String fallback = Language.getInstance().getOrDefault(key, "");
-        return fallback.isEmpty() ? null : fallback;
-    }
+    // Веса букв: чем выше число, тем чаще выпадает буква
+    private static final Map<Character, Integer> LETTER_WEIGHTS = Map.ofEntries(
+            // Очень частые (основные блоки мира и базовый крафт)
+            Map.entry('Д', 18), // Дёрн, Дуб, Доски, Дверь
+            Map.entry('К', 18), // Камень, Кровать, Костёр, Кнопка
+            Map.entry('П', 18), // Песок, Плита, Печь, Песчаник
+            Map.entry('С', 18), // Сундук, Ступеньки, Стекло, Снег, Сланец
+            Map.entry('З', 16), // Земля, Забор, Золотой блок
+            Map.entry('Б', 16), // Булыжник, Берёза, Бедрок, Бочка
+            Map.entry('В', 14), // Верстак, Вода, Воронка
+            Map.entry('Г', 14), // Гравий, Глина, Гранит, Грязь
+            Map.entry('Л', 14), // Листва, Люк, Лестница, Лёд, Лава
+            Map.entry('Т', 14), // Трава, Табличка, Тёмный дуб, Тыква
+
+            // Средние (биомы, руды, крафт)
+            Map.entry('А', 9),  // Акация, Андезит, Арбуз
+            Map.entry('Е', 9),  // Ель, Еловые доски
+            Map.entry('М', 9),  // Мак, Мох, Медный блок, Маяк
+            Map.entry('О', 9),  // Обсидиан, Одуванчик, Ограждение
+            Map.entry('Р', 8),  // Рельсы, Раздатчик, Рыхлый снег
+            Map.entry('У', 7),  // Угольный блок, Улей
+            Map.entry('Ш', 7),  // Шерсть, Шалкеровый ящик
+            Map.entry('Ж', 6),  // Железный блок, Железная решётка
+            Map.entry('Н', 6),  // Незерак, Наковальня, Нилий
+            Map.entry('Ч', 6),  // Чернит, Череп
+
+            // Редкие (выпадают изредка для остроты, невозможные Ъ/Ы/Ь/Ю исключены)
+            Map.entry('Ф', 3),  // Факел, Фиолетовый бетон
+            Map.entry('И', 3),  // Изумрудный блок, Искажённый стебель
+            Map.entry('Ц', 2),  // Цепь, Цветочный горшок
+            Map.entry('Х', 2),  // Хорус, Хвойная листва
+            Map.entry('Э', 1),  // Эндерняк, Электрические рельсы
+            Map.entry('Я', 1)   // Якорь возрождения
+    );
 
     public static String pickSmartLetterForAll(List<ServerPlayer> players) {
-        Map<Character, Integer> nearbyWeights = new HashMap<>();
         Map<String, String> translations = TranslationLoader.getAll();
-        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        Set<Character> validBlockLetters = new HashSet<>();
 
-        for (ServerPlayer player : players) {
-            if (!player.isAlive() || player.isSpectator()) continue;
-
-            ServerLevel level = (ServerLevel) player.level();
-            BlockPos center = player.blockPosition();
-
-            int minY = Math.max(level.getMinY(), center.getY() - 8);
-            int maxY = Math.min(level.getMaxY(), center.getY() + 10);
-
-            for (int y = minY; y <= maxY; y++) {
-                for (int x = center.getX() - 12; x <= center.getX() + 12; x++) {
-                    for (int z = center.getZ() - 12; z <= center.getZ() + 12; z++) {
-                        pos.set(x, y, z);
-                        BlockState state = level.getBlockState(pos);
-                        if (state.isAir()) continue;
-
-                        String name = getRussianName(state.getBlock().getDescriptionId(), translations);
-                        if (name != null && !name.isEmpty()) {
-                            char c = Character.toUpperCase(name.charAt(0));
-                            if ((c >= 'А' && c <= 'Я') || c == 'Ё') {
-                                nearbyWeights.merge(c, 1, Integer::sum);
-                            }
-                        }
-                    }
-                }
-            }
-
-            for (int i = 0; i < player.getInventory().getContainerSize(); i++) {
-                ItemStack stack = player.getInventory().getItem(i);
-                if (!stack.isEmpty() && stack.getItem() instanceof BlockItem blockItem) {
-                    String name = getRussianName(blockItem.getBlock().getDescriptionId(), translations);
-                    if (name != null && !name.isEmpty()) {
-                        char c = Character.toUpperCase(name.charAt(0));
-                        if ((c >= 'А' && c <= 'Я') || c == 'Ё') {
-                            nearbyWeights.merge(c, 40, Integer::sum);
-                        }
-                    }
+        // Проверяем по словарю, что на букву реально существуют блоки в игре
+        for (Map.Entry<String, String> entry : translations.entrySet()) {
+            if (!entry.getKey().startsWith("block.minecraft.")) continue;
+            String name = entry.getValue();
+            if (name == null || name.isEmpty()) name = Language.getInstance().getOrDefault(entry.getKey(), "");
+            if (!name.isEmpty()) {
+                char c = Character.toUpperCase(name.charAt(0));
+                if (LETTER_WEIGHTS.containsKey(c)) {
+                    validBlockLetters.add(c);
                 }
             }
         }
 
-        if (!nearbyWeights.isEmpty() && RANDOM.nextInt(100) < 80) {
-            int totalWeight = 0;
-            for (int w : nearbyWeights.values()) {
-                totalWeight += w;
-            }
-            int roll = RANDOM.nextInt(totalWeight);
-            int current = 0;
-            for (Map.Entry<Character, Integer> entry : nearbyWeights.entrySet()) {
-                current += entry.getValue();
-                if (roll < current) {
-                    return String.valueOf(entry.getKey());
-                }
+        // Если словарь ещё не подгрузился, используем весь взвешенный список
+        Collection<Character> pool = validBlockLetters.isEmpty() ? LETTER_WEIGHTS.keySet() : validBlockLetters;
+
+        int totalWeight = 0;
+        for (char c : pool) {
+            totalWeight += LETTER_WEIGHTS.getOrDefault(c, 1);
+        }
+
+        int roll = RANDOM.nextInt(totalWeight);
+        int current = 0;
+        for (char c : pool) {
+            current += LETTER_WEIGHTS.getOrDefault(c, 1);
+            if (roll < current) {
+                return String.valueOf(c);
             }
         }
 
-        List<Character> commonLetters = List.of('Д', 'З', 'К', 'П', 'С', 'Б', 'Е', 'В', 'Г', 'Т', 'Л', 'М', 'О', 'Р', 'У', 'Ш');
-        return String.valueOf(commonLetters.get(RANDOM.nextInt(commonLetters.size())));
+        return "Д";
     }
 }
