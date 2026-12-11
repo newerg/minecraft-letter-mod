@@ -139,7 +139,7 @@ public class GameManager {
                 SoundEvents.NOTE_BLOCK_PLING.value(), SoundSource.PLAYERS, 1.0f, 1.0f);
 
         currentPhase = Phase.WAITING_SCAN;
-        phaseTimer = 100;
+        phaseTimer = 100; // 5 секунд (100 тиков)
         tickCounter = 0;
     }
 
@@ -169,10 +169,10 @@ public class GameManager {
         savedLayers.clear();
         int minY = level.getMinY();
         int maxY = level.getMaxY();
-        int minX = centerPos.getX() - 10;
-        int maxX = centerPos.getX() + 10;
-        int minZ = centerPos.getZ() - 10;
-        int maxZ = centerPos.getZ() + 10;
+        int minX = centerPos.getX() - 25;
+        int maxX = centerPos.getX() + 25;
+        int minZ = centerPos.getZ() - 25;
+        int maxZ = centerPos.getZ() + 25;
 
         Map<String, String> translations = TranslationLoader.getAll();
         char targetChar = Character.toUpperCase(currentLetter.charAt(0));
@@ -203,7 +203,7 @@ public class GameManager {
 
     private static void processRemovalLayer() {
         int maxY = level.getMaxY();
-        int targetY = Math.min(currentLayerY + 19, maxY);
+        int targetY = Math.min(currentLayerY + 3, maxY);
 
         for (int y = currentLayerY; y <= targetY; y++) {
             List<BlockEntry> entries = savedLayers.get(y);
@@ -217,13 +217,13 @@ public class GameManager {
         currentLayerY = targetY + 1;
         if (currentLayerY > maxY) {
             currentPhase = Phase.WAITING_RESTORE;
-            phaseTimer = 200;
+            phaseTimer = 200; // 10 секунд (200 тиков)
         }
     }
 
     private static void processRestoreLayer() {
         int maxY = level.getMaxY();
-        int targetY = Math.min(currentLayerY + 19, maxY);
+        int targetY = Math.min(currentLayerY + 3, maxY);
 
         for (int y = currentLayerY; y <= targetY; y++) {
             List<BlockEntry> entries = savedLayers.get(y);
