@@ -22,7 +22,9 @@ public class GameManager {
     private enum Phase { IDLE, WAITING_SCAN, SCAN_AND_REMOVE, WAITING_RESTORE, RESTORING }
 
     private static final int SILENT_CLIENT_FLAGS = Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE | Block.UPDATE_SUPPRESS_DROPS;
-    private static final int RADIUS = 20;
+    private static final int RADIUS = 15; // 31x31 вокруг каждого игрока
+    private static final int HEIGHT_ABOVE = 20; // Начинает на 20 блоков выше игрока и до самого дна мира
+    private static final int LAYERS_PER_TICK = 8; // Как было раньше (с кэшем работает без лагов)
 
     private static boolean gameRunning = false;
     private static long intervalTicks = 1200;
@@ -31,6 +33,8 @@ public class GameManager {
     private static int phaseTimer = 0;
     private static String currentLetter = null;
     private static char targetChar = ' ';
+
+    private static final Map<Block, Boolean> blockMatchCache = new IdentityHashMap<>();
 
     private static class DimensionZone {
         final ServerLevel level;
@@ -42,7 +46,8 @@ public class GameManager {
 
         void buildLayerQueue(int startY) {
             layerQueue.clear();
-            int minY = level.getMinY(), maxY = level.getMaxY();
+            int minY = level.getMinY();
+            int maxY = Math.min(level.getMaxY(), startY + HEIGHT_ABOVE);
             int clampedY = Math.max(minY, Math.min(maxY, startY));
             layerQueue.add(clampedY);
             for (int offset = 1; clampedY - offset >= minY || clampedY + offset <= maxY; offset++) {
@@ -66,13 +71,13 @@ public class GameManager {
         gameRunning = true;
         intervalTicks = interval;
         Component msg = Component.literal("§a[Игра] Запущена для всех! Первый раунд через " + (interval / 20.0) + " сек.").append(createStopButton());
-     ((ServerLevel) starter.level()).getServer().getPlayerList().broadcastSystemMessage(msg, false);
-
+        ((ServerLevel) starter.level()).getServer().getPlayerList().broadcastSystemMessage(msg, false);
     }
 
     public static void stop() {
         restoreAllImmediately();
         activeZones.clear();
+        blockMatchCache.clear();
         gameRunning = false;
         currentPhase = Phase.IDLE;
         phaseTimer = 0;
@@ -146,6 +151,7 @@ public class GameManager {
         currentLetter = LetterSelector.pickSmartLetterForAll(allPlayers);
         if (currentLetter == null) { stop(); return; }
         targetChar = Character.toUpperCase(currentLetter.charAt(0));
+        blockMatchCache.clear();
 
         Component title = Component.literal("§eБуква: §l" + currentLetter);
         Component sub = Component.literal("§75 секунд!");
@@ -178,11 +184,15 @@ public class GameManager {
         }
     }
 
-    private static String resolveRussianName(String key, Map<String, String> translations) {
+    private static boolean isBlockMatching(Block block, Map<String, String> translations) {
+        Boolean cached = blockMatchCache.get(block);
+        if (cached != null) return cached;
+        String key = block.getDescriptionId();
         String name = translations.get(key);
-        if (name != null && !name.isEmpty()) return name;
-        String fallback = Language.getInstance().getOrDefault(key, "");
-        return fallback.isEmpty() ? null : fallback;
+        if (name == null || name.isEmpty()) name = Language.getInstance().getOrDefault(key, "");
+        boolean match = !name.isEmpty() && Character.toUpperCase(name.charAt(0)) == targetChar;
+        blockMatchCache.put(block, match);
+        return match;
     }
 
     private static void processScanAndRemoveLayer() {
@@ -191,7 +201,7 @@ public class GameManager {
         boolean anyLeft = false;
 
         for (DimensionZone z : activeZones) {
-            for (int step = 0; step < 8 && !z.layerQueue.isEmpty(); step++) {
+            for (int step = 0; step < LAYERS_PER_TICK && !z.layerQueue.isEmpty(); step++) {
                 int y = z.layerQueue.poll();
                 Map<BlockPos, BlockState> layerMap = z.savedLayers.computeIfAbsent(y, k -> new HashMap<>());
                 for (BlockPos c : z.centers) {
@@ -199,36 +209,6 @@ public class GameManager {
                         for (int zz = c.getZ() - RADIUS; zz <= c.getZ() + RADIUS; zz++) {
                             pos.set(x, y, zz);
                             BlockState state = z.level.getBlockState(pos);
-                            if (state.isAir()) continue;
-                            String name = resolveRussianName(state.getBlock().getDescriptionId(), translations);
-                            if (name == null || name.isEmpty() || Character.toUpperCase(name.charAt(0)) != targetChar) {
-                                BlockPos imm = pos.immutable();
-                                layerMap.putIfAbsent(imm, state);
-                                z.level.setBlock(imm, Blocks.AIR.defaultBlockState(), SILENT_CLIENT_FLAGS);
-                            }
-                        }
-                    }
-                }
-            }
-            if (!z.layerQueue.isEmpty()) anyLeft = true;
-        }
-        if (!anyLeft) { currentPhase = Phase.WAITING_RESTORE; phaseTimer = 200; }
-    }
-
-    private static void processRestoreLayer() {
-        boolean anyLeft = false;
-        for (DimensionZone z : activeZones) {
-            for (int step = 0; step < 8 && !z.layerQueue.isEmpty(); step++) {
-int y = z.layerQueue.poll();
-Map<BlockPos, BlockState> layerMap = z.savedLayers.get(y);
-if (layerMap != null) {
-for (Map.Entry<BlockPos, BlockState> e : layerMap.entrySet()) {
-z.level.setBlock(e.getKey(), e.getValue(), SILENT_CLIENT_FLAGS);
-}
-}
-}
-if (!z.layerQueue.isEmpty()) anyLeft = true;
-}
-if (!anyLeft) { restoreAllImmediately(); activeZones.clear(); currentPhase = Phase.IDLE; tickCounter = 0; }
-}
-}
+                            if (state.isAir() || isBlockMatching(state.getBlock(), translations)) continue;
+                            BlockPos imm = pos.immutable();
+                            layerMap.putIfAbsent(imm, state);
