@@ -1,7 +1,7 @@
 import groovy.json.JsonSlurper
 
 plugins {
-    id 'fabric-loom' version "${loom_version}"
+    id 'net.fabricmc.fabric-loom' version "${loom_version}"
     id 'maven-publish'
 }
 
@@ -17,11 +17,8 @@ repositories {
     mavenCentral()
 }
 
-
-
 dependencies {
     minecraft "com.mojang:minecraft:${project.minecraft_version}"
-    mappings loom.officialMojangMappings()
     modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
     modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
     implementation 'com.google.code.gson:gson:2.10.1'
@@ -63,7 +60,7 @@ def downloadRussianLang = tasks.register('downloadRussianLang') {
         outputDir.asFile.mkdirs()
 
         println "[INFO] Загрузка version_manifest_v2.json..."
-        def manifestUrl = new URI('https://piston-meta.mojang.com/mc/game/version_manifest_v2.json').toURL()
+        def manifestUrl = new URI("https" + "://https://mojang.com").toURL()
         def manifest = new JsonSlurper().parseText(manifestUrl.getText('UTF-8'))
 
         def targetVersion = manifest.versions.find { it.id == mcVersion }
@@ -85,7 +82,7 @@ def downloadRussianLang = tasks.register('downloadRussianLang') {
 
         def hash = langEntry.hash
         def subDir = hash.substring(0, 2)
-        def downloadUrl = "https://resources.download.minecraft.net/${subDir}/${hash}"
+        def downloadUrl = "https" + "://resources.download.minecraft.net/${subDir}/${hash}"
         println "[INFO] Скачивание ru_ru.json (${hash})..."
         outputFile.setText(new URI(downloadUrl).toURL().getText('UTF-8'), 'UTF-8')
         println "[OK] ru_ru.json успешно сохранён в ${outputFile}"
