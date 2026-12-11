@@ -40,36 +40,48 @@ public class GameManager {
 
     private static final Map<Block, Boolean> blockMatchCache = new IdentityHashMap<>();
 
-    private static class DimensionZone {
+    private static class PlayerZone {
+        final UUID playerId;
         final ServerLevel level;
-        final List<BlockPos> centers = new ArrayList<>();
+        final BlockPos center;
         final ArrayDeque<Integer> layerQueue = new ArrayDeque<>();
         final Map<Integer, Map<BlockPos, BlockState>> savedLayers = new HashMap<>();
         final Map<BlockPos, BlockState> suspendedFragileBlocks = new HashMap<>();
 
-        DimensionZone(ServerLevel level) { this.level = level; }
+        PlayerZone(UUID playerId, ServerLevel level, BlockPos center) {
+            this.playerId = playerId;
+            this.level = level;
+            this.center = center;
+            buildLayerQueue();
+        }
 
-        void buildLayerQueue(List<BlockPos> playerPositions) {
+        void buildLayerQueue() {
             layerQueue.clear();
             int minY = level.getMinY();
-            int highestPlayerY = minY;
-            for (BlockPos p : playerPositions) {
-                if (p.getY() > highestPlayerY) highestPlayerY = p.getY();
+            int maxY = Math.min(level.getMaxY(), center.getY() + HEIGHT_ABOVE);
+            int clampedY = Math.max(minY, Math.min(maxY, center.getY()));
+            layerQueue.add(clampedY);
+            for (int offset = 1; clampedY - offset >= minY || clampedY + offset <= maxY; offset++) {
+                if (clampedY - offset >= minY) layerQueue.add(clampedY - offset);
+                if (clampedY + offset <= maxY) layerQueue.add(clampedY + offset);
             }
-            int maxY = Math.min(level.getMaxY(), highestPlayerY + HEIGHT_ABOVE);
+        }
 
-            Set<Integer> added = new HashSet<>();
-            for (int offset = 0; offset <= (maxY - minY); offset++) {
-                for (BlockPos p : playerPositions) {
-                    int base = Math.max(minY, Math.min(maxY, p.getY()));
-                    if (base - offset >= minY && added.add(base - offset)) layerQueue.add(base - offset);
-                    if (base + offset <= maxY && added.add(base + offset)) layerQueue.add(base + offset);
+        void restoreNow() {
+            for (Map<BlockPos, BlockState> layerMap : savedLayers.values()) {
+                for (Map.Entry<BlockPos, BlockState> e : layerMap.entrySet()) {
+                    if (level.getBlockState(e.getKey()).isAir()) {
+                        level.setBlock(e.getKey(), e.getValue(), SILENT_CLIENT_FLAGS);
+                    }
                 }
             }
+            savedLayers.clear();
+            suspendedFragileBlocks.clear();
+            layerQueue.clear();
         }
     }
 
-    private static final List<DimensionZone> activeZones = new ArrayList<>();
+    private static final Map<UUID, PlayerZone> activeZones = new LinkedHashMap<>();
 
     private static Component createStopButton() {
         return Component.literal(" [СТОП]").withStyle(s -> s
@@ -98,29 +110,20 @@ public class GameManager {
     }
 
     private static void restoreAllImmediately() {
-        for (DimensionZone zone : activeZones) {
-            for (Map<BlockPos, BlockState> layerMap : zone.savedLayers.values()) {
-                for (Map.Entry<BlockPos, BlockState> e : layerMap.entrySet()) {
-                    zone.level.setBlock(e.getKey(), e.getValue(), SILENT_CLIENT_FLAGS);
-                }
-            }
-            zone.savedLayers.clear();
-            zone.suspendedFragileBlocks.clear();
-            zone.layerQueue.clear();
+        for (PlayerZone zone : activeZones.values()) {
+            zone.restoreNow();
         }
     }
 
     private static void keepBlocksSuspended() {
-        for (DimensionZone z : activeZones) {
-            for (BlockPos c : z.centers) {
-                AABB box = new AABB(c.getX() - RADIUS - 2, z.level.getMinY(), c.getZ() - RADIUS - 2, c.getX() + RADIUS + 2, z.level.getMaxY(), c.getZ() + RADIUS + 2);
-                for (FallingBlockEntity entity : z.level.getEntitiesOfClass(FallingBlockEntity.class, box)) {
-                    BlockPos snapPos = entity.blockPosition();
-                    BlockState state = entity.getBlockState();
-                    entity.discard();
-                    if (z.level.getBlockState(snapPos).isAir() && state.getBlock() instanceof FallingBlock) {
-                        z.level.setBlock(snapPos, state, SILENT_CLIENT_FLAGS);
-                    }
+        for (PlayerZone z : activeZones.values()) {
+            AABB box = new AABB(z.center.getX() - RADIUS - 2, z.level.getMinY(), z.center.getZ() - RADIUS - 2, z.center.getX() + RADIUS + 2, z.level.getMaxY(), z.center.getZ() + RADIUS + 2);
+            for (FallingBlockEntity entity : z.level.getEntitiesOfClass(FallingBlockEntity.class, box)) {
+                BlockPos snapPos = entity.blockPosition();
+                BlockState state = entity.getBlockState();
+                entity.discard();
+                if (z.level.getBlockState(snapPos).isAir() && state.getBlock() instanceof FallingBlock) {
+                    z.level.setBlock(snapPos, state, SILENT_CLIENT_FLAGS);
                 }
             }
 
@@ -131,9 +134,7 @@ public class GameManager {
                     z.level.setBlock(pos, expected, SILENT_CLIENT_FLAGS);
                     AABB itemBox = new AABB(pos).inflate(1.5);
                     for (ItemEntity item : z.level.getEntitiesOfClass(ItemEntity.class, itemBox)) {
-                        if (item.getAge() <= 2) {
-                            item.discard();
-                        }
+                        if (item.getAge() <= 2) item.discard();
                     }
                 }
             }
@@ -152,14 +153,23 @@ public class GameManager {
         List<ServerPlayer> allPlayers = server.getPlayerList().getPlayers();
         if (allPlayers.isEmpty()) { stop(); return; }
 
-        if (currentPhase != Phase.IDLE && !hasAliveParticipants(server)) {
-            restoreAllImmediately();
-            activeZones.clear();
-            currentPhase = Phase.IDLE;
-            phaseTimer = 0;
-            tickCounter = 0;
-            server.getPlayerList().broadcastSystemMessage(Component.literal("§e[Игра] Все погибли — блоки восстановлены!"), false);
-            return;
+        // Если кто-то из игроков умер или вышел — мгновенно возвращаем блоки в его зоне
+        if (!activeZones.isEmpty()) {
+            Iterator<Map.Entry<UUID, PlayerZone>> it = activeZones.entrySet().iterator();
+            while (it.hasNext()) {
+                Map.Entry<UUID, PlayerZone> entry = it.next();
+                ServerPlayer p = server.getPlayerList().getPlayer(entry.getKey());
+                if (p == null || !p.isAlive()) {
+                    entry.getValue().restoreNow();
+                    it.remove();
+                }
+            }
+            if (activeZones.isEmpty() && currentPhase != Phase.IDLE && currentPhase != Phase.WAITING_SCAN) {
+                currentPhase = Phase.IDLE;
+                phaseTimer = 0;
+                tickCounter = 0;
+                return;
+            }
         }
 
         if (currentPhase == Phase.SCAN_AND_REMOVE || currentPhase == Phase.WAITING_RESTORE || currentPhase == Phase.RESTORING) {
@@ -175,7 +185,12 @@ public class GameManager {
                     }
                 }
                 if (--phaseTimer <= 0) {
-                    prepareMultiPlayerZones(allPlayers);
+                    activeZones.clear();
+                    for (ServerPlayer p : allPlayers) {
+                        if (p.isAlive() && !p.isSpectator()) {
+                            activeZones.put(p.getUUID(), new PlayerZone(p.getUUID(), (ServerLevel) p.level(), p.blockPosition()));
+                        }
+                    }
                     currentPhase = activeZones.isEmpty() ? Phase.IDLE : Phase.SCAN_AND_REMOVE;
                     tickCounter = 0;
                 }
@@ -183,7 +198,7 @@ public class GameManager {
             case SCAN_AND_REMOVE -> processScanAndRemoveLayer();
             case WAITING_RESTORE -> {
                 if (--phaseTimer <= 0) {
-                    for (DimensionZone z : activeZones) z.buildLayerQueue(z.centers);
+                    for (PlayerZone z : activeZones.values()) z.buildLayerQueue();
                     currentPhase = Phase.RESTORING;
                 }
             }
@@ -206,27 +221,13 @@ public class GameManager {
 
         for (ServerPlayer p : allPlayers) {
             p.connection.send(new ClientboundSetTitleTextPacket(title));
-            p.connection.send(new ClientboundSetSubtitleTextPacket(sub));
-            p.sendSystemMessage(chat);
-            ((ServerLevel) p.level()).playSound(null, p.getX(), p.getY(), p.getZ(), SoundEvents.NOTE_BLOCK_PLING.value(), SoundSource.PLAYERS, 1.0f, 1.0f);
-        }
-        currentPhase = Phase.WAITING_SCAN;
-        phaseTimer = 100;
-        tickCounter = 0;
-    }
-
-    private static void prepareMultiPlayerZones(List<ServerPlayer> players) {
-        activeZones.clear();
-        Map<ServerLevel, DimensionZone> byLevel = new HashMap<>();
-        for (ServerPlayer p : players) {
-if (!p.isAlive() || p.isSpectator()) continue;
-ServerLevel lvl = (ServerLevel) p.level();
-byLevel.computeIfAbsent(lvl, DimensionZone::new).centers.add(p.blockPosition());
+p.connection.send(new ClientboundSetSubtitleTextPacket(sub));
+p.sendSystemMessage(chat);
+((ServerLevel) p.level()).playSound(null, p.getX(), p.getY(), p.getZ(), SoundEvents.NOTE_BLOCK_PLING.value(), SoundSource.PLAYERS, 1.0f, 1.0f);
 }
-for (DimensionZone z : byLevel.values()) {
-z.buildLayerQueue(z.centers);
-activeZones.add(z);
-}
+currentPhase = Phase.WAITING_SCAN;
+phaseTimer = 100;
+tickCounter = 0;
 }
 private static boolean isBlockMatching(Block block, Map<String, String> translations) {
 Boolean cached = blockMatchCache.get(block);
@@ -242,26 +243,22 @@ private static void processScanAndRemoveLayer() {
 Map<String, String> translations = TranslationLoader.getAll();
 BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
 boolean anyLeft = false;
-for (DimensionZone z : activeZones) {
+for (PlayerZone z : activeZones.values()) {
 for (int step = 0; step < LAYERS_PER_TICK && !z.layerQueue.isEmpty(); step++) {
 int y = z.layerQueue.poll();
 Map<BlockPos, BlockState> layerMap = z.savedLayers.computeIfAbsent(y, k -> new HashMap<>());
-for (BlockPos c : z.centers) {
-for (int x = c.getX() - RADIUS; x <= c.getX() + RADIUS; x++) {
-for (int zz = c.getZ() - RADIUS; zz <= c.getZ() + RADIUS; zz++) {
+for (int x = z.center.getX() - RADIUS; x <= z.center.getX() + RADIUS; x++) {
+for (int zz = z.center.getZ() - RADIUS; zz <= z.center.getZ() + RADIUS; zz++) {
 pos.set(x, y, zz);
 BlockState state = z.level.getBlockState(pos);
 if (state.isAir()) continue;
 BlockPos imm = pos.immutable();
 if (isBlockMatching(state.getBlock(), translations)) {
-if (!state.canOcclude()) {
-z.suspendedFragileBlocks.putIfAbsent(imm, state);
-}
+if (!state.canOcclude()) z.suspendedFragileBlocks.putIfAbsent(imm, state);
 continue;
 }
 layerMap.putIfAbsent(imm, state);
 z.level.setBlock(imm, Blocks.AIR.defaultBlockState(), SILENT_CLIENT_FLAGS);
-}
 }
 }
 }
@@ -271,13 +268,15 @@ if (!anyLeft) { currentPhase = Phase.WAITING_RESTORE; phaseTimer = 200; }
 }
 private static void processRestoreLayer() {
 boolean anyLeft = false;
-for (DimensionZone z : activeZones) {
+for (PlayerZone z : activeZones.values()) {
 for (int step = 0; step < LAYERS_PER_TICK && !z.layerQueue.isEmpty(); step++) {
 int y = z.layerQueue.poll();
 Map<BlockPos, BlockState> layerMap = z.savedLayers.get(y);
 if (layerMap != null) {
 for (Map.Entry<BlockPos, BlockState> e : layerMap.entrySet()) {
+if (z.level.getBlockState(e.getKey()).isAir()) {
 z.level.setBlock(e.getKey(), e.getValue(), SILENT_CLIENT_FLAGS);
+}
 }
 }
 }
