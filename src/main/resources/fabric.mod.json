@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "id": "blocklettergame",
+  "version": "${version}",
+  "name": "Block Letter Game",
+  "description": "Мини-игра: исчезают все блоки, кроме тех, чьё русское название начинается с заданной буквы.",
+  "authors": ["Example"],
+  "contact": {},
+  "license": "MIT",
+  "icon": "assets/blocklettergame/icon.png",
+  "environment": "server",
+  "entrypoints": {
+    "main": [
+      "com.example.blocklettergame.BlockLetterGame"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.19.5",
+    "minecraft": "~26.3",
+    "java": ">=25",
+    "fabric-api": "*"
+  }
+}
