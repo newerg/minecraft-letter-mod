@@ -3,75 +3,55 @@ package com.example.blocklettergame;
 import net.minecraft.locale.Language;
 import net.minecraft.server.level.ServerPlayer;
 import java.util.*;
+import java.util.concurrent.ThreadLocalRandom;
 
 public class LetterSelector {
-    private static final Random RANDOM = new Random();
-
-    // Веса букв: чем выше число, тем чаще выпадает буква
     private static final Map<Character, Integer> LETTER_WEIGHTS = Map.ofEntries(
-            // Очень частые (основные блоки мира и базовый крафт)
-            Map.entry('Д', 18), // Дёрн, Дуб, Доски, Дверь
-            Map.entry('К', 18), // Камень, Кровать, Костёр, Кнопка
-            Map.entry('П', 18), // Песок, Плита, Печь, Песчаник
-            Map.entry('С', 18), // Сундук, Ступеньки, Стекло, Снег, Сланец
-            Map.entry('З', 16), // Земля, Забор, Золотой блок
-            Map.entry('Б', 16), // Булыжник, Берёза, Бедрок, Бочка
-            Map.entry('В', 14), // Верстак, Вода, Воронка
-            Map.entry('Г', 14), // Гравий, Глина, Гранит, Грязь
-            Map.entry('Л', 14), // Листва, Люк, Лестница, Лёд, Лава
-            Map.entry('Т', 14), // Трава, Табличка, Тёмный дуб, Тыква
-
-            // Средние (биомы, руды, крафт)
-            Map.entry('А', 9),  // Акация, Андезит, Арбуз
-            Map.entry('Е', 9),  // Ель, Еловые доски
-            Map.entry('М', 9),  // Мак, Мох, Медный блок, Маяк
-            Map.entry('О', 9),  // Обсидиан, Одуванчик, Ограждение
-            Map.entry('Р', 8),  // Рельсы, Раздатчик, Рыхлый снег
-            Map.entry('У', 7),  // Угольный блок, Улей
-            Map.entry('Ш', 7),  // Шерсть, Шалкеровый ящик
-            Map.entry('Ж', 6),  // Железный блок, Железная решётка
-            Map.entry('Н', 6),  // Незерак, Наковальня, Нилий
-            Map.entry('Ч', 6),  // Чернит, Череп
-
-            // Редкие (выпадают изредка для остроты, невозможные Ъ/Ы/Ь/Ю исключены)
-            Map.entry('Ф', 3),  // Факел, Фиолетовый бетон
-            Map.entry('И', 3),  // Изумрудный блок, Искажённый стебель
-            Map.entry('Ц', 2),  // Цепь, Цветочный горшок
-            Map.entry('Х', 2),  // Хорус, Хвойная листва
-            Map.entry('Э', 1),  // Эндерняк, Электрические рельсы
-            Map.entry('Я', 1)   // Якорь возрождения
+            Map.entry('Д', 22), Map.entry('К', 22), Map.entry('П', 22), Map.entry('С', 22),
+            Map.entry('З', 20), Map.entry('Б', 20),
+            Map.entry('В', 18), Map.entry('Г', 18), Map.entry('Л', 18), Map.entry('Т', 18),
+            Map.entry('Е', 11), Map.entry('М', 11), Map.entry('О', 11),
+            Map.entry('Р', 9),  Map.entry('У', 8),  Map.entry('Ш', 8),
+            Map.entry('А', 7),  Map.entry('Н', 6),  Map.entry('Ж', 6),  Map.entry('Ч', 6),
+            Map.entry('Ф', 2),  Map.entry('И', 2),  Map.entry('Ц', 2),
+            Map.entry('Х', 1),  Map.entry('Э', 1),  Map.entry('Я', 1)
     );
+
+    // Хранит буквы последних 5 раундов
+    private static final ArrayDeque<Character> RECENT_LETTERS = new ArrayDeque<>();
+    private static final int NO_REPEAT_ROUNDS = 5;
 
     public static String pickSmartLetterForAll(List<ServerPlayer> players) {
         Map<String, String> translations = TranslationLoader.getAll();
         Set<Character> validBlockLetters = new HashSet<>();
 
-        // Проверяем по словарю, что на букву реально существуют блоки в игре
         for (Map.Entry<String, String> entry : translations.entrySet()) {
             if (!entry.getKey().startsWith("block.minecraft.")) continue;
             String name = entry.getValue();
             if (name == null || name.isEmpty()) name = Language.getInstance().getOrDefault(entry.getKey(), "");
             if (!name.isEmpty()) {
                 char c = Character.toUpperCase(name.charAt(0));
-                if (LETTER_WEIGHTS.containsKey(c)) {
-                    validBlockLetters.add(c);
-                }
+                if (LETTER_WEIGHTS.containsKey(c)) validBlockLetters.add(c);
             }
         }
 
-        // Если словарь ещё не подгрузился, используем весь взвешенный список
-        Collection<Character> pool = validBlockLetters.isEmpty() ? LETTER_WEIGHTS.keySet() : validBlockLetters;
+        Collection<Character> basePool = validBlockLetters.isEmpty() ? LETTER_WEIGHTS.keySet() : validBlockLetters;
+        List<Character> filteredPool = new ArrayList<>();
+        for (char c : basePool) {
+            if (!RECENT_LETTERS.contains(c)) filteredPool.add(c);
+        }
+        if (filteredPool.isEmpty()) filteredPool.addAll(basePool);
 
         int totalWeight = 0;
-        for (char c : pool) {
-            totalWeight += LETTER_WEIGHTS.getOrDefault(c, 1);
-        }
+        for (char c : filteredPool) totalWeight += LETTER_WEIGHTS.getOrDefault(c, 1);
 
-        int roll = RANDOM.nextInt(totalWeight);
+        int roll = ThreadLocalRandom.current().nextInt(totalWeight);
         int current = 0;
-        for (char c : pool) {
+        for (char c : filteredPool) {
             current += LETTER_WEIGHTS.getOrDefault(c, 1);
             if (roll < current) {
+                RECENT_LETTERS.addLast(c);
+                if (RECENT_LETTERS.size() > NO_REPEAT_ROUNDS) RECENT_LETTERS.removeFirst();
                 return String.valueOf(c);
             }
         }
@@ -79,3 +59,4 @@ public class LetterSelector {
         return "Д";
     }
 }
+
