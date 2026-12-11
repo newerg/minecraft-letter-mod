@@ -66,7 +66,8 @@ public class GameManager {
         gameRunning = true;
         intervalTicks = interval;
         Component msg = Component.literal("§a[Игра] Запущена для всех! Первый раунд через " + (interval / 20.0) + " сек.").append(createStopButton());
-        starter.getServer().getPlayerList().broadcastSystemMessage(msg, false);
+     ((ServerLevel) starter.level()).getServer().getPlayerList().broadcastSystemMessage(msg, false);
+
     }
 
     public static void stop() {
