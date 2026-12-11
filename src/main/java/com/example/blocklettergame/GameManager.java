@@ -254,7 +254,7 @@ case RESTORING -> processRestoreLayer(server);
 }
 }
 private static void startRound(MinecraftServer server) {
-List allPlayers = server.getPlayerList().getPlayers();
+List<ServerPlayer> allPlayers = server.getPlayerList().getPlayers();
 if (!hasAliveParticipants(server)) { tickCounter = 0; return; }
 currentLetter = LetterSelector.pickSmartLetterForAll(allPlayers);
 if (currentLetter == null) { stop(); return; }
@@ -308,7 +308,7 @@ CompoundTag tag = null;
 BlockEntity be = z.level.getBlockEntity(imm);
 if (be != null) {
 tag = be.saveWithFullMetadata(z.level.registryAccess());
-Clearable.tryClear(be);
+if (be instanceof Clearable clearable) clearable.clearContent();
 }
 dimBackup.put(imm, new SavedBlock(state, tag));
 }
