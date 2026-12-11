@@ -1,0 +1,106 @@
+import groovy.json.JsonSlurper
+
+plugins {
+    id 'fabric-loom' version "${loom_version}"
+    id 'maven-publish'
+}
+
+version = project.mod_version
+group = project.maven_group
+
+base {
+    archivesName = project.archives_base_name
+}
+
+repositories {
+    maven { url = 'https://maven.fabricmc.net/' }
+    mavenCentral()
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:${project.minecraft_version}"
+    mappings loom.officialMojangMappings()
+    modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+    modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+    implementation 'com.google.code.gson:gson:2.10.1'
+}
+
+tasks.withType(JavaCompile).configureEach {
+    it.options.release = 25
+    it.options.encoding = 'UTF-8'
+}
+
+java {
+    withSourcesJar()
+    sourceCompatibility = JavaVersion.VERSION_25
+    targetCompatibility = JavaVersion.VERSION_25
+}
+
+jar {
+    from('LICENSE') {
+        rename { "${it}_${project.base.archivesName.get()}" }
+    }
+}
+
+// ============================================================
+// Задача автоматического скачивания официального ru_ru.json
+// ============================================================
+def downloadRussianLang = tasks.register('downloadRussianLang') {
+    description = "Скачивает официальный ru_ru.json для Minecraft ${project.minecraft_version}"
+    group = 'build'
+
+    def mcVersion = project.minecraft_version.toString()
+    def outputDir = layout.projectDirectory.dir("src/main/resources/assets/blocklettergame/lang")
+    def outputFile = outputDir.file("ru_ru.json").asFile
+
+    outputs.file(outputFile)
+
+    doLast {
+        if (outputFile.exists()) {
+            println "[INFO] ru_ru.json уже существует, пропускаем скачивание."
+            return
+        }
+
+        outputDir.asFile.mkdirs()
+
+        // 1. Манифест версий
+        println "[INFO] Загрузка version_manifest_v2.json..."
+        def manifestUrl = new URI('https://piston-meta.mojang.com/mc/game/version_manifest_v2.json').toURL()
+        def manifest = new JsonSlurper().parseText(manifestUrl.getText('UTF-8'))
+
+        def targetVersion = manifest.versions.find { it.id == mcVersion }
+        if (!targetVersion) {
+            throw new GradleException("Версия ${mcVersion} не найдена в манифесте Mojang.")
+        }
+
+        // 2. JSON нужной версии
+        println "[INFO] Загрузка version.json для ${mcVersion}..."
+        def versionJson = new JsonSlurper().parseText(new URI(targetVersion.url).toURL().getText('UTF-8'))
+        def assetIndexUrl = versionJson.assetIndex.url
+        def assetIndexId = versionJson.assetIndex.id
+
+        // 3. Индекс ассетов
+        println "[INFO] Загрузка индекса ассетов ${assetIndexId}..."
+        def assetIndex = new JsonSlurper().parseText(new URI(assetIndexUrl).toURL().getText('UTF-8'))
+        def langEntry = assetIndex.objects['minecraft/lang/ru_ru.json']
+        if (!langEntry) {
+            throw new GradleException("minecraft/lang/ru_ru.json не найден в индексе ассетов.")
+        }
+
+        // 4. Скачивание файла локализации по хэшу в UTF-8
+        def hash = langEntry.hash
+        def subDir = hash.substring(0, 2)
+        def downloadUrl = "https://resources.download.minecraft.net/${subDir}/${hash}"
+        println "[INFO] Скачивание ru_ru.json (${hash})..."
+        outputFile.setText(new URI(downloadUrl).toURL().getText('UTF-8'), 'UTF-8')
+        println "[OK] ru_ru.json успешно сохранён в ${outputFile}"
+    }
+}
+
+processResources {
+    dependsOn downloadRussianLang
+    inputs.property 'version', project.version
+    filesMatching('fabric.mod.json') {
+        expand 'version': project.version
+    }
+}
