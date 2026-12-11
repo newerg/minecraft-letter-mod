@@ -6,6 +6,7 @@ import net.minecraft.locale.Language;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.HoverEvent;
+import net.minecraft.network.protocol.game.ClientboundSetSubtitleTextPacket;
 import net.minecraft.network.protocol.game.ClientboundSetTitleTextPacket;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -28,6 +29,7 @@ public class GameManager {
     }
 
     private static final int SILENT_CLIENT_FLAGS = Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE | Block.UPDATE_SUPPRESS_DROPS;
+    private static final int RADIUS = 20;
 
     private static final List<UUID> activePlayers = new ArrayList<>();
     private static long intervalTicks = 1200;
@@ -40,7 +42,7 @@ public class GameManager {
     private static ServerLevel level = null;
     private static BlockPos scanCenterPos = null;
 
-    private static int currentLayerY = 0;
+    private static final ArrayDeque<Integer> layerQueue = new ArrayDeque<>();
     private static final Map<Integer, List<BlockEntry>> savedLayers = new HashMap<>();
 
     private record BlockEntry(BlockPos pos, BlockState state) {}
@@ -69,6 +71,7 @@ public class GameManager {
     public static void stop() {
         restoreAllImmediately();
         savedLayers.clear();
+        layerQueue.clear();
         activePlayers.clear();
         currentPhase = Phase.IDLE;
         phaseTimer = 0;
@@ -85,6 +88,22 @@ public class GameManager {
             }
         }
         savedLayers.clear();
+        layerQueue.clear();
+    }
+
+    private static void buildLayerQueueFromPlayer(int playerY) {
+        layerQueue.clear();
+        int minY = level.getMinY();
+        int maxY = level.getMaxY();
+        int startY = Math.max(minY, Math.min(maxY, playerY));
+
+        layerQueue.add(startY);
+        int offset = 1;
+        while (startY - offset >= minY || startY + offset <= maxY) {
+            if (startY - offset >= minY) layerQueue.add(startY - offset);
+            if (startY + offset <= maxY) layerQueue.add(startY + offset);
+            offset++;
+        }
     }
 
     public static void tick(MinecraftServer server) {
@@ -96,7 +115,6 @@ public class GameManager {
             return;
         }
 
-        // Если игрок умер во время активного раунда — сразу возвращаем все блоки
         if (currentPhase != Phase.IDLE && !player.isAlive()) {
             restoreAllImmediately();
             currentPhase = Phase.IDLE;
@@ -114,12 +132,16 @@ public class GameManager {
                 }
             }
             case WAITING_SCAN -> {
+                if (phaseTimer == 60 || phaseTimer == 40 || phaseTimer == 20) {
+                    level.playSound(null, player.getX(), player.getY(), player.getZ(),
+                            SoundEvents.NOTE_BLOCK_HAT.value(), SoundSource.PLAYERS, 1.0f, 1.5f);
+                }
                 phaseTimer--;
                 if (phaseTimer <= 0) {
                     level = (ServerLevel) player.level();
                     scanCenterPos = player.blockPosition();
                     savedLayers.clear();
-                    currentLayerY = level.getMinY();
+                    buildLayerQueueFromPlayer(scanCenterPos.getY());
                     currentPhase = Phase.SCAN_AND_REMOVE;
                 }
             }
@@ -129,7 +151,7 @@ public class GameManager {
             case WAITING_RESTORE -> {
                 phaseTimer--;
                 if (phaseTimer <= 0) {
-                    currentLayerY = level.getMinY();
+                    buildLayerQueueFromPlayer(scanCenterPos.getY());
                     currentPhase = Phase.RESTORING;
                 }
             }
@@ -142,7 +164,7 @@ public class GameManager {
     private static void startRound(ServerPlayer player) {
         level = (ServerLevel) player.level();
 
-        currentLetter = LetterSelector.pickRandomLetter();
+        currentLetter = LetterSelector.pickSmartLetter(player);
         if (currentLetter == null) {
             player.sendSystemMessage(Component.literal("§c[Ошибка] Не найдены буквы в словаре!"));
             stop();
@@ -150,10 +172,10 @@ public class GameManager {
         }
         targetChar = Character.toUpperCase(currentLetter.charAt(0));
 
-        Component title = Component.literal("§eБуква: §l" + currentLetter);
-        player.connection.send(new ClientboundSetTitleTextPacket(title));
+        player.connection.send(new ClientboundSetTitleTextPacket(Component.literal("§eБуква: §l" + currentLetter)));
+        player.connection.send(new ClientboundSetSubtitleTextPacket(Component.literal("§75 секунд!")));
 
-        Component chatMsg = Component.literal("§e[Игра] Загадана буква §l" + currentLetter + "§r§e! Блоки исчезнут через 5 сек.")
+        Component chatMsg = Component.literal("§e[Игра] Буква §l" + currentLetter + "§r§e! Встаньте на блок с этой буквы (5 сек).")
                 .append(createStopButton());
         player.sendSystemMessage(chatMsg);
 
@@ -161,7 +183,7 @@ public class GameManager {
                 SoundEvents.NOTE_BLOCK_PLING.value(), SoundSource.PLAYERS, 1.0f, 1.0f);
 
         currentPhase = Phase.WAITING_SCAN;
-        phaseTimer = 100; // 5 секунд до исчезновения (100 тиков)
+        phaseTimer = 100;
         tickCounter = 0;
     }
 
@@ -175,19 +197,16 @@ public class GameManager {
     }
 
     private static void processScanAndRemoveLayer() {
-        int maxY = level.getMaxY();
-        // Обрабатываем строго по 4 уровня высоты за тик (без фризов и просадок FPS)
-        int targetY = Math.min(currentLayerY + 3, maxY);
-
-        int minX = scanCenterPos.getX() - 25;
-        int maxX = scanCenterPos.getX() + 25;
-        int minZ = scanCenterPos.getZ() - 25;
-        int maxZ = scanCenterPos.getZ() + 25;
+        int minX = scanCenterPos.getX() - RADIUS;
+        int maxX = scanCenterPos.getX() + RADIUS;
+        int minZ = scanCenterPos.getZ() - RADIUS;
+        int maxZ = scanCenterPos.getZ() + RADIUS;
 
         Map<String, String> translations = TranslationLoader.getAll();
         BlockPos.MutableBlockPos mutablePos = new BlockPos.MutableBlockPos();
 
-        for (int y = currentLayerY; y <= targetY; y++) {
+        for (int step = 0; step < 8 && !layerQueue.isEmpty(); step++) {
+            int y = layerQueue.poll();
             List<BlockEntry> layerEntries = new ArrayList<>();
             for (int x = minX; x <= maxX; x++) {
                 for (int z = minZ; z <= maxZ; z++) {
@@ -209,18 +228,15 @@ public class GameManager {
             }
         }
 
-        currentLayerY = targetY + 1;
-        if (currentLayerY > maxY) {
+        if (layerQueue.isEmpty()) {
             currentPhase = Phase.WAITING_RESTORE;
-            phaseTimer = 200; // 10 секунд до возврата блоков (200 тиков)
+            phaseTimer = 200;
         }
     }
 
     private static void processRestoreLayer() {
-        int maxY = level.getMaxY();
-        int targetY = Math.min(currentLayerY + 3, maxY);
-
-        for (int y = currentLayerY; y <= targetY; y++) {
+        for (int step = 0; step < 8 && !layerQueue.isEmpty(); step++) {
+            int y = layerQueue.poll();
             List<BlockEntry> entries = savedLayers.get(y);
             if (entries != null) {
                 for (BlockEntry entry : entries) {
@@ -229,8 +245,7 @@ public class GameManager {
             }
         }
 
-        currentLayerY = targetY + 1;
-        if (currentLayerY > maxY) {
+        if (layerQueue.isEmpty()) {
             savedLayers.clear();
             currentPhase = Phase.IDLE;
             tickCounter = 0;
