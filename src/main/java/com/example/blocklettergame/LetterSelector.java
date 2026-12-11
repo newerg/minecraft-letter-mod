@@ -20,43 +20,47 @@ public class LetterSelector {
         return fallback.isEmpty() ? null : fallback;
     }
 
-    public static String pickSmartLetter(ServerPlayer player) {
-        ServerLevel level = (ServerLevel) player.level();
-        BlockPos center = player.blockPosition();
-        Map<String, String> translations = TranslationLoader.getAll();
-
+    public static String pickSmartLetterForAll(List<ServerPlayer> players) {
         Map<Character, Integer> nearbyWeights = new HashMap<>();
+        Map<String, String> translations = TranslationLoader.getAll();
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
 
-        int minY = Math.max(level.getMinY(), center.getY() - 8);
-        int maxY = Math.min(level.getMaxY(), center.getY() + 10);
+        for (ServerPlayer player : players) {
+            if (!player.isAlive() || player.isSpectator()) continue;
 
-        for (int y = minY; y <= maxY; y++) {
-            for (int x = center.getX() - 12; x <= center.getX() + 12; x++) {
-                for (int z = center.getZ() - 12; z <= center.getZ() + 12; z++) {
-                    pos.set(x, y, z);
-                    BlockState state = level.getBlockState(pos);
-                    if (state.isAir()) continue;
+            ServerLevel level = (ServerLevel) player.level();
+            BlockPos center = player.blockPosition();
 
-                    String name = getRussianName(state.getBlock().getDescriptionId(), translations);
-                    if (name != null && !name.isEmpty()) {
-                        char c = Character.toUpperCase(name.charAt(0));
-                        if ((c >= 'А' && c <= 'Я') || c == 'Ё') {
-                            nearbyWeights.merge(c, 1, Integer::sum);
+            int minY = Math.max(level.getMinY(), center.getY() - 8);
+            int maxY = Math.min(level.getMaxY(), center.getY() + 10);
+
+            for (int y = minY; y <= maxY; y++) {
+                for (int x = center.getX() - 12; x <= center.getX() + 12; x++) {
+                    for (int z = center.getZ() - 12; z <= center.getZ() + 12; z++) {
+                        pos.set(x, y, z);
+                        BlockState state = level.getBlockState(pos);
+                        if (state.isAir()) continue;
+
+                        String name = getRussianName(state.getBlock().getDescriptionId(), translations);
+                        if (name != null && !name.isEmpty()) {
+                            char c = Character.toUpperCase(name.charAt(0));
+                            if ((c >= 'А' && c <= 'Я') || c == 'Ё') {
+                                nearbyWeights.merge(c, 1, Integer::sum);
+                            }
                         }
                     }
                 }
             }
-        }
 
-        for (int i = 0; i < player.getInventory().getContainerSize(); i++) {
-            ItemStack stack = player.getInventory().getItem(i);
-            if (!stack.isEmpty() && stack.getItem() instanceof BlockItem blockItem) {
-                String name = getRussianName(blockItem.getBlock().getDescriptionId(), translations);
-                if (name != null && !name.isEmpty()) {
-                    char c = Character.toUpperCase(name.charAt(0));
-                    if ((c >= 'А' && c <= 'Я') || c == 'Ё') {
-                        nearbyWeights.merge(c, 40, Integer::sum);
+            for (int i = 0; i < player.getInventory().getContainerSize(); i++) {
+                ItemStack stack = player.getInventory().getItem(i);
+                if (!stack.isEmpty() && stack.getItem() instanceof BlockItem blockItem) {
+                    String name = getRussianName(blockItem.getBlock().getDescriptionId(), translations);
+                    if (name != null && !name.isEmpty()) {
+                        char c = Character.toUpperCase(name.charAt(0));
+                        if ((c >= 'А' && c <= 'Я') || c == 'Ё') {
+                            nearbyWeights.merge(c, 40, Integer::sum);
+                        }
                     }
                 }
             }
