@@ -139,7 +139,7 @@ public class GameManager {
                 SoundEvents.NOTE_BLOCK_PLING.value(), SoundSource.PLAYERS, 1.0f, 1.0f);
 
         currentPhase = Phase.WAITING_SCAN;
-        phaseTimer = 100; // 5 секунд (100 тиков)
+        phaseTimer = 100; // 5 секунд до исчезновения (100 тиков)
         tickCounter = 0;
     }
 
@@ -164,6 +164,7 @@ public class GameManager {
         }
 
         level = (ServerLevel) player.level();
+        // Координаты игрока берутся строго в момент исчезновения блоков
         BlockPos centerPos = player.blockPosition();
 
         savedLayers.clear();
@@ -217,7 +218,7 @@ public class GameManager {
         currentLayerY = targetY + 1;
         if (currentLayerY > maxY) {
             currentPhase = Phase.WAITING_RESTORE;
-            phaseTimer = 200; // 10 секунд (200 тиков)
+            phaseTimer = 100; // 5 секунд до возврата блоков (100 тиков)
         }
     }
 
