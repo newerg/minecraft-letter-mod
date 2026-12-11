@@ -96,3 +96,7 @@ processResources {
         expand 'version': project.version
     }
 }
+
+tasks.named('sourcesJar') {
+    dependsOn downloadRussianLang
+}
