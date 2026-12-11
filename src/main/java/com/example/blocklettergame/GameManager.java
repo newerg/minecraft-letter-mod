@@ -237,7 +237,7 @@ case RESTORING -> processRestoreLayer(server);
 }
 }
 private static void startRound(MinecraftServer server) {
-List allPlayers = server.getPlayerList().getPlayers();
+List<ServerPlayer> allPlayers = server.getPlayerList().getPlayers();
 if (!hasAliveParticipants(server)) { tickCounter = 0; return; }
 currentLetter = LetterSelector.pickSmartLetterForAll(allPlayers);
 if (currentLetter == null) { stop(); return; }
